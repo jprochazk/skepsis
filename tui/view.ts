@@ -11,6 +11,8 @@
 // Mouse coordinates are relative to the view.
 import { match } from 'ts-pattern'
 import {
+  collectedCommentLines,
+  drawCollectedComment,
   drawEditor,
   errorLines,
   type Editor,
@@ -22,6 +24,7 @@ import {
   panelText,
   wrapAt,
 } from './draw.ts'
+import type { StdoutComment } from './stdoutComments.ts'
 import { emphasize } from './emphasis.ts'
 import type { Grid, Rect } from './grid.ts'
 import type { Images, Picture } from './images.ts'
@@ -107,6 +110,15 @@ export class View {
   /** Whether working-copy `<review>` comments can be written/resolved (diff ends at working copy
    * and is not an interdiff). */
   canWrite: boolean
+  /** Whether comments are collected in memory and printed to stdout on quit (`--stdout`). */
+  stdoutMode: boolean
+  /** Comments collected in memory during `--stdout` mode. */
+  collected: StdoutComment[] = []
+  /** Collected comments mapped to the row index they render beneath. */
+  #rowComments = new Map<
+    number,
+    { comment: StdoutComment; lines: string[]; title: string }[]
+  >()
   /** Confirmation of what a key did, shown at the right of the status row. */
   note = ''
   /** Why a key did nothing, and a failure. Each floats over the diff, the error in the error color.
@@ -139,11 +151,13 @@ export class View {
     height: number,
     canSend = false,
     canWrite = false,
+    stdoutMode = false,
   ) {
     this.width = width
     this.height = height
     this.canSend = canSend
     this.canWrite = canWrite
+    this.stdoutMode = stdoutMode
     this.split = width >= SPLIT_WIDTH
     this.load(patch)
   }
@@ -194,6 +208,7 @@ export class View {
     }
     // Re-anchor an in-progress search prompt to the reloaded patch.
     if (this.prompt) this.prompt.from = this.screen.place()
+    this.#syncNotes()
     this.#syncEditor()
     if (this.editor) this.screen.fit(true)
   }
@@ -219,6 +234,7 @@ export class View {
     const changed = width !== this.width
     this.width = width
     this.height = height
+    this.#syncNotes()
     this.#syncEditor()
     this.screen.resize(this.body, changed)
     if (this.editor) this.screen.fit(true)
@@ -318,6 +334,7 @@ export class View {
     this.editor = undefined
     this.screen.extra = undefined
     this.screen.setRows(buildRows(this.patch, this.split))
+    this.#syncNotes()
     this.#restore(p)
     if (this.search) this.setSearch(this.search.pattern)
   }
@@ -396,6 +413,7 @@ export class View {
         title: `New comment · ${side}${range}`,
         canSend: this.canSend,
         canWrite,
+        stdoutMode: this.stdoutMode,
       }
       this.#syncEditor()
       this.screen.fit(true)
@@ -491,13 +509,105 @@ export class View {
     this.screen.clamp()
   }
 
+  /** Returns the horizontal bounds for a comment box on `side`, aligned with the code column and
+   * rendered `<review>` boxes. */
+  commentBox(side: Side) {
+    const boxes = panelBoxes(this.textWidth, this.split)
+    const panel = boxes[this.split && side === 'new' ? 1 : 0]!
+    const g = gutterWidth(this.patch, this.split)
+    return panel.w - g - 1 >= 10 ? { x: panel.x + g, w: panel.w - g - 1 } : panel
+  }
+
   /** Returns the horizontal bounds for the comment box under its target side's panel, aligned with
    *  the code column and rendered `<review>` boxes. */
   editorBox() {
-    const boxes = panelBoxes(this.textWidth, this.split)
-    const panel = boxes[this.split && this.editor?.target.side === 'new' ? 1 : 0]!
-    const g = gutterWidth(this.patch, this.split)
-    return panel.w - g - 1 >= 10 ? { x: panel.x + g, w: panel.w - g - 1 } : panel
+    return this.commentBox(this.editor?.target.side ?? 'old')
+  }
+
+  /** Adds a collected `--stdout` comment from the open editor and updates inline boxes. */
+  addCollectedComment(): StdoutComment {
+    const editor = this.editor!
+    const target = editor.target
+    const comment: StdoutComment = {
+      file: this.patch.files[target.file]!.path,
+      side: target.side,
+      line: target.line,
+      endLine: target.end_line ?? target.line,
+      text: editor.area.value.trim(),
+    }
+    this.collected.push(comment)
+    this.closeEditor()
+    this.#syncNotes()
+    this.screen.fit()
+    return comment
+  }
+
+  /** Removes the last collected `--stdout` comment attached to the cursor row, or returns a
+   * message explaining why none was removed. */
+  removeCollectedComment(): StdoutComment | string {
+    const row = this.cursorRow
+    if (row.kind !== 'line')
+      return 'R removes a comment: put the cursor on a commented line'
+    const file = this.patch.files[row.file]!.path
+    const ref = this.#ref(this.screen.cursor)
+    const matches = (comment: StdoutComment) => {
+      if (comment.file !== file) return false
+      const line = lineOn(row, comment.side)
+      if (!line) return false
+      const lineNumber = line[comment.side]
+      return lineNumber >= comment.line && lineNumber <= comment.endLine
+    }
+    let idx = -1
+    for (let pos = this.collected.length - 1; pos >= 0; pos--) {
+      const comment = this.collected[pos]!
+      if (ref && comment.side === ref.side && matches(comment)) {
+        idx = pos
+        break
+      }
+    }
+    if (idx < 0) {
+      for (let pos = this.collected.length - 1; pos >= 0; pos--) {
+        if (matches(this.collected[pos]!)) {
+          idx = pos
+          break
+        }
+      }
+    }
+    if (idx < 0) return 'R removes a comment: put the cursor on a commented line'
+    const [removed] = this.collected.splice(idx, 1)
+    this.#syncNotes()
+    this.screen.clamp()
+    return removed!
+  }
+
+  #syncNotes() {
+    this.#rowComments.clear()
+    this.screen.notes.clear()
+    if (!this.collected.length) return
+    for (const comment of this.collected) {
+      const rowIndex = this.rows.findIndex((row) => {
+        if (row.kind !== 'line' || this.patch.files[row.file]?.path !== comment.file)
+          return false
+        return lineOn(row, comment.side)?.[comment.side] === comment.endLine
+      })
+      if (rowIndex < 0) continue
+      const box = this.commentBox(comment.side)
+      const lines = collectedCommentLines(comment.text, box.w)
+      const range =
+        comment.line === comment.endLine
+          ? `line ${comment.line}`
+          : `lines ${comment.line}–${comment.endLine}`
+      const sideLabel = comment.side === 'old' ? 'old ' : ''
+      const title = `Comment · ${sideLabel}${range}`
+      const entry = { comment, lines, title }
+      const list = this.#rowComments.get(rowIndex) ?? []
+      list.push(entry)
+      this.#rowComments.set(rowIndex, list)
+      this.screen.notes.set(
+        rowIndex,
+        (this.screen.notes.get(rowIndex) ?? 0) + lines.length + 2,
+      )
+    }
   }
 
   #syncEditor() {
@@ -1018,18 +1128,42 @@ export class View {
           }
         } else {
           this.shown[top + sub] = { row: i, sub: -1 }
-          const box = this.editorBox()
+          const notesCount = s.notes.get(i) ?? 0
+          const extraOffset = sub - text
           // oxlint-disable-next-line no-array-fill-with-reference-type -- Grid#fill, not Array#fill
           grid.fill({ x: r.x, y, w: this.textWidth, h: 1 }, style(colors.fg))
-          drawEditor(
-            grid,
-            r.x + box!.x,
-            y,
-            box!.w,
-            sub - text,
-            this.editor!,
-            s.extra!.lines,
-          )
+          if (extraOffset < notesCount) {
+            const entries = this.#rowComments.get(i) ?? []
+            let localOffset = extraOffset
+            for (const entry of entries) {
+              const entryHeight = entry.lines.length + 2
+              if (localOffset < entryHeight) {
+                const box = this.commentBox(entry.comment.side)
+                drawCollectedComment(
+                  grid,
+                  r.x + box.x,
+                  y,
+                  box.w,
+                  entry.title,
+                  entry.lines,
+                  localOffset,
+                )
+                break
+              }
+              localOffset -= entryHeight
+            }
+          } else {
+            const box = this.editorBox()
+            drawEditor(
+              grid,
+              r.x + box!.x,
+              y,
+              box!.w,
+              extraOffset - notesCount,
+              this.editor!,
+              s.extra!.lines,
+            )
+          }
         }
       }
     }
@@ -1119,6 +1253,10 @@ export class View {
     if (this.marks) {
       const n = this.marks.hunks.filter(Boolean).length
       parts.push(`${n}/${this.marks.hunks.length} hunks viewed`)
+    }
+    if (this.collected.length) {
+      const count = this.collected.length
+      parts.push(`${count} ${count === 1 ? 'comment' : 'comments'}`)
     }
     if (this.split) parts.push('side by side')
     if (this.pending) parts.push(this.pending)

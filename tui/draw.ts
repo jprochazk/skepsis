@@ -310,19 +310,68 @@ export interface Editor {
   area: TextArea
   canSend: boolean
   canWrite: boolean
+  stdoutMode?: boolean
   title?: string
   error?: string[]
   submitting?: 'send' | 'write'
 }
 
 export function editorHintFor(
-  e: Pick<Editor, 'canSend' | 'canWrite' | 'submitting'>,
+  e: Pick<Editor, 'canSend' | 'canWrite' | 'stdoutMode' | 'submitting'>,
 ): string {
   if (e.submitting === 'send') return 'sending…'
   if (e.submitting === 'write') return 'writing…'
+  if (e.stdoutMode) return '⏎ save · alt-⏎ new line · esc cancel'
   if (e.canSend && e.canWrite) return '⏎ send · ctrl-s write · alt-⏎ new line · esc cancel'
   if (e.canWrite) return '⏎ comment · alt-⏎ new line · esc cancel'
   return editorHint
+}
+
+/** Wraps a collected comment's body text to fit inside a box of width `w`. */
+export function collectedCommentLines(text: string, w: number): string[] {
+  const inner = Math.max(1, w - 4)
+  return text
+    .trim()
+    .split('\n')
+    .flatMap((line) => {
+      if (!line) return ['']
+      const at = wrapAt(line, inner)
+      return at.map((start, idx) => line.slice(start, at[idx + 1]))
+    })
+}
+
+/** Draws one row (`line` of `bodyLines.length + 2`) of an inline collected comment box. */
+export function drawCollectedComment(
+  grid: Grid,
+  x: number,
+  y: number,
+  w: number,
+  title: string,
+  bodyLines: string[],
+  line: number,
+) {
+  const boxBg = colors.hunkBg
+  const border = style(colors.cursor, boxBg)
+  const total = bodyLines.length + 2
+  // oxlint-disable-next-line no-array-fill-with-reference-type -- Grid#fill, not Array#fill
+  grid.fill({ x, y, w, h: 1 }, style(colors.fg, boxBg))
+  if (line === 0) {
+    grid.print(x, y, `╭${'─'.repeat(Math.max(0, w - 2))}╮`, border, x + w)
+    const hint = ' R remove '
+    const hintX = x + w - 2 - hint.length
+    const titleEnd = Math.min(hintX - 1, x + w - 2)
+    if (titleEnd > x + 3)
+      grid.print(x + 2, y, ` ${title} `, style(colors.cursor, boxBg, BOLD), titleEnd)
+    if (hintX > x + 2) grid.print(hintX, y, hint, style(colors.cursor, boxBg), x + w - 1)
+    return
+  }
+  if (line === total - 1) {
+    grid.print(x, y, `╰${'─'.repeat(Math.max(0, w - 2))}╯`, border, x + w)
+    return
+  }
+  grid.set(x, y, '│', border)
+  grid.set(x + w - 1, y, '│', border)
+  grid.print(x + 2, y, bodyLines[line - 1] ?? '', style(colors.fg, boxBg), x + w - 2)
 }
 
 /** Wraps `error` to `width` columns, capping at ERROR_LINES with a trailing ` …` if truncated. */

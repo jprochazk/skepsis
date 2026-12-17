@@ -20,7 +20,8 @@ import type { Upgrades } from './wholeFile.ts'
 import { highlightAll, highlightHunk, langOf, load, pierre } from './highlight.ts'
 import type { TuiOptions } from './main.ts'
 import { parseDisplayPatch } from './payload.ts'
-import { Terminal } from './term.ts'
+import { formatStdoutComments } from './stdoutComments.ts'
+import { Terminal, writeAll } from './term.ts'
 
 const { spawn, spawnSync } = process.getBuiltinModule('node:child_process')
 
@@ -45,7 +46,8 @@ export function sanitizeTerminalOutput(text: string): string {
 
 export async function run(opts: TuiOptions, mark: (name: string) => void) {
   mark('imported')
-  const term = new Terminal() // raw mode before anything can echo, then the background query
+  const stdoutMode = Boolean(opts.stdout)
+  const term = new Terminal(stdoutMode) // raw mode before anything can echo, then the background query
   mark('raw')
   void term.answered.then(() => mark('answered'))
   const setting = loadTheme('tuiTheme')
@@ -56,13 +58,13 @@ export async function run(opts: TuiOptions, mark: (name: string) => void) {
     patchText,
     opts.tabSize,
     opts.cwd,
-    commentsAllowed(opts.diffSource),
+    !stdoutMode && commentsAllowed(opts.diffSource),
   )
   mark('parsed')
   if (!patch.files.length) {
     await term.asked(ASKED_MS)
     term.restore()
-    process.stdout.write(sanitizeTerminalOutput(patchText))
+    if (!stdoutMode) process.stdout.write(sanitizeTerminalOutput(patchText))
     process.exit(0)
   }
   const [width, height] = term.size
@@ -144,9 +146,10 @@ export async function run(opts: TuiOptions, mark: (name: string) => void) {
       },
       saveTheme: (theme) => saveTheme(theme, 'tuiTheme'),
     },
-    !!send,
+    !!send || stdoutMode,
     cwd,
-    commentsAllowed(source),
+    !stdoutMode && commentsAllowed(source),
+    stdoutMode,
   )
   const view = app.view
   view.showRawComments(opts.rawComments)
@@ -193,7 +196,7 @@ export async function run(opts: TuiOptions, mark: (name: string) => void) {
     if (term.background !== app.terminalTheme) showTheme()
     redraw()
   })
-  process.stdout.on('resize', () => {
+  term.onResize(() => {
     app.resize(...term.size)
     term.askCellSize()
     redraw()
@@ -206,7 +209,7 @@ export async function run(opts: TuiOptions, mark: (name: string) => void) {
   void (async () => {
     if (opts.pager) {
       source = (await import('./source.ts')).parentDiff(cwd) ?? source
-      view.canWrite = commentsAllowed(source)
+      view.canWrite = !stdoutMode && commentsAllowed(source)
     }
     mark('source')
     const [{ PatchMarks }, { getGeneratedFiles }] = await Promise.all([
@@ -249,6 +252,10 @@ export async function run(opts: TuiOptions, mark: (name: string) => void) {
   function quit() {
     const last = app.quit === 'quit-keep' ? app.draw().ansi() : ''
     term.restore((app.images?.clear() ?? '') + last)
+    if (stdoutMode && app.quit !== 'abort') {
+      const output = formatStdoutComments(view.collected)
+      if (output) writeAll(output, 1)
+    }
     process.exit(0)
   }
 

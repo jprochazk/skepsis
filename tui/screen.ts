@@ -39,6 +39,8 @@ export class Screen {
   hunks: [number, number][] = []
   /** Optional row with extra lines rendered beneath it (such as a comment box). */
   extra?: { row: number; lines: number }
+  /** Extra lines rendered beneath rows for inline collected comments. */
+  notes = new Map<number, number>()
 
   constructor(
     rows: Row[],
@@ -87,7 +89,11 @@ export class Screen {
   }
 
   height(i: number): number {
-    return this.textHeight(i) + (this.extra?.row === i ? this.extra.lines : 0)
+    return (
+      this.textHeight(i) +
+      (this.notes.get(i) ?? 0) +
+      (this.extra?.row === i ? this.extra.lines : 0)
+    )
   }
 
   hidden(i: number): boolean {

@@ -29,6 +29,8 @@ export interface TuiOptions {
   tabSize: number
   /** --raw-comments */
   rawComments: boolean
+  /** --stdout: collect comments in memory and print them to stdout on quit */
+  stdout?: boolean
   /** Poll for changes when the diff ends at the working copy or is a patch file (disabled by
    * --no-poll). */
   poll: boolean
@@ -44,7 +46,7 @@ if (trace) process.on('exit', () => appendFileSync(trace, marks.join(' ') + '\n'
 
 export async function runTui(opts: TuiOptions) {
   mark('start')
-  if (process.stdout.isTTY) {
+  if (process.stdout.isTTY || opts.stdout) {
     const { run } = await import('./pager.ts')
     return run(opts, mark)
   }

@@ -201,6 +201,16 @@ describe('TUI-only flags', () => {
     const both = await runCli(['--raw-comments', '--edit-cmd', 'nvim'], repo)
     expect(both.code).toBe(1)
     expect(both.stderr).toContain('--edit-cmd and --raw-comments need --tui')
+    const stdoutOnly = await runCli(['--stdout'], repo)
+    expect(stdoutOnly.code).toBe(1)
+    expect(stdoutOnly.stderr).toContain('--stdout needs --tui')
+    const stdoutAndSend = await exec('node', [CLI, '--tui', '--stdout', '--send', 'cat'], {
+      cwd: repo,
+    }).catch((error: { code: number; stderr: string }) => error)
+    expect(stdoutAndSend).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("--stdout can't be combined with --send"),
+    })
     const env = { ...process.env, SKEPSIS_EDIT: 'nvim', SKEPSIS_RAW_COMMENTS: '1' }
     const data = await fetchDiff(['-r', '@'], env)
     expect(data.patch).toContain('+d')

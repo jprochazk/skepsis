@@ -97,6 +97,10 @@ const program = new Command()
       'with --tui, show <review> comments as they are in the file (C toggles)',
     ).env('SKEPSIS_RAW_COMMENTS'),
   )
+  .option(
+    '--stdout',
+    'with --tui, collect comments in memory instead of writing to files and print them to stdout on quit',
+  )
   .argument('[files...]', 'Limit diff to these paths (passed through to jj/git)')
   .addHelpText(
     'after',
@@ -202,6 +206,7 @@ async function startTui() {
     openCmd: '--open-cmd',
   })
   if (given.length) fail(`--tui can't be combined with ${given.join(', ')}`)
+  if (opts.stdout && send) fail("--stdout can't be combined with --send")
   // As a pager, read the patch on stdin unless flags or paths choose the diff.
   const choosesDiff =
     opts.patch !== undefined ||
@@ -227,6 +232,7 @@ async function startTui() {
     tabSize: opts.tabSize,
     poll: opts.poll,
     rawComments: !!opts.rawComments,
+    stdout: !!opts.stdout,
   }).catch((err: Error) => fail(err.message))
 }
 
@@ -260,7 +266,11 @@ function requireCheckoutRoot(): string {
 }
 
 async function startBrowser() {
-  const tuiOnly = fromCli({ editCmd: '--edit-cmd', rawComments: '--raw-comments' })
+  const tuiOnly = fromCli({
+    editCmd: '--edit-cmd',
+    rawComments: '--raw-comments',
+    stdout: '--stdout',
+  })
   if (tuiOnly.length)
     fail(`${tuiOnly.join(' and ')} ${tuiOnly.length > 1 ? 'need' : 'needs'} --tui`)
   if (send && !LOOPBACK.has(hostname === '::1' ? '[::1]' : hostname)) {

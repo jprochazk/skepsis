@@ -73,6 +73,8 @@ export function frameBytes(prev: Grid | undefined, next: Grid): string {
 
 export class Terminal {
   input: tty.ReadStream
+  output: tty.WriteStream | typeof process.stdout
+  outFd: number
   kittyKeys = false
   graphics = false
   /** Cell size in pixels, set after the terminal responds to the cell-size query. */
@@ -92,13 +94,21 @@ export class Terminal {
   /** Input queued before `start` enters the alternate screen. */
   #typed: Input[] = []
 
-  /** Opens /dev/tty in raw mode immediately so early keystrokes are not echoed. */
-  constructor() {
+  /** Opens /dev/tty in raw mode immediately so early keystrokes are not echoed. When `toTty` is
+   * true, UI output is also written directly to /dev/tty so process.stdout stays clean. */
+  constructor(toTty = false) {
     let fd: number
     try {
       fd = openSync('/dev/tty', 'r')
     } catch {
       fd = 0
+    }
+    if (toTty) {
+      this.outFd = openSync('/dev/tty', 'w')
+      this.output = new tty.WriteStream(this.outFd)
+    } else {
+      this.outFd = 1
+      this.output = process.stdout
     }
     this.input = new tty.ReadStream(fd)
     this.input.setRawMode(true)
@@ -107,7 +117,7 @@ export class Terminal {
     // the whole pipeline.
     this.input.setEncoding('utf8')
     this.input.on('data', this.#read)
-    writeAll(BACKGROUND)
+    writeAll(BACKGROUND, this.outFd)
     const quit = (code: number) => () => {
       this.restore()
       process.exit(code)
@@ -129,14 +139,18 @@ export class Terminal {
   }
 
   get size(): [number, number] {
-    return [process.stdout.columns || 80, process.stdout.rows || 24]
+    return [this.output.columns || 80, this.output.rows || 24]
+  }
+
+  onResize(listener: () => void) {
+    this.output.on('resize', listener)
   }
 
   /** Enters the alternate screen, enables mouse and paste reporting, sends capability queries, and
    * delivers buffered and future input (excluding terminal replies) to `onInput`. */
   start(onInput: (events: Input[]) => void) {
     this.#on = true
-    writeAll(ENTER + QUERIES)
+    writeAll(ENTER + QUERIES, this.outFd)
     this.#onInput = onInput
     if (this.#typed.length) onInput(this.#typed.splice(0))
   }
@@ -166,7 +180,7 @@ export class Terminal {
       .with('kitty-keys', () => {
         if (!this.kittyKeys) {
           this.kittyKeys = true
-          writeAll(KITTY_KEYS_ON)
+          writeAll(KITTY_KEYS_ON, this.outFd)
         }
       })
       .with('graphics', () => {
@@ -186,7 +200,7 @@ export class Terminal {
 
   /** Re-queries terminal cell pixel dimensions (for example, after a resize). */
   askCellSize() {
-    writeAll('\x1b[16t')
+    writeAll('\x1b[16t', this.outFd)
   }
 
   /** Writes `before` (such as image or clipboard escapes) followed by the change from the last
@@ -194,7 +208,7 @@ export class Terminal {
   draw(grid: Grid, before = '') {
     const out = before + frameBytes(this.#last, grid)
     this.#last = grid
-    if (out) writeAll(out)
+    if (out) writeAll(out, this.outFd)
   }
 
   /** Clears the cached frame so the next draw redraws the entire screen. */
@@ -210,7 +224,7 @@ export class Terminal {
     // A fresh descriptor, since libuv can leave the one it reads non-blocking, which breaks a
     // child that expects blocking reads.
     const fd = openSync('/dev/tty', 'r+')
-    writeAll((this.kittyKeys ? KITTY_KEYS_OFF : '') + MODES_OFF)
+    writeAll((this.kittyKeys ? KITTY_KEYS_OFF : '') + MODES_OFF, this.outFd)
     this.input.setRawMode(false)
     this.#suspends++
     try {
@@ -218,7 +232,7 @@ export class Terminal {
     } finally {
       closeSync(fd)
       // An editor leaves the alternate screen when it exits, so enter it again.
-      writeAll(ENTER + (this.kittyKeys ? KITTY_KEYS_ON : ''))
+      writeAll(ENTER + (this.kittyKeys ? KITTY_KEYS_ON : ''), this.outFd)
       this.input.setRawMode(true)
       this.#last = undefined
       // While the child runs in cooked mode, ctrl-c sends SIGINT to the whole foreground process
@@ -232,7 +246,8 @@ export class Terminal {
    * writes `after` to the normal screen. Idempotent and safe if the terminal is already closed. */
   restore(after = '') {
     try {
-      if (this.#on) writeAll((this.kittyKeys ? KITTY_KEYS_OFF : '') + LEAVE + after)
+      if (this.#on)
+        writeAll((this.kittyKeys ? KITTY_KEYS_OFF : '') + LEAVE + after, this.outFd)
     } catch {}
     this.#on = false
     try {

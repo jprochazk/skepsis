@@ -131,7 +131,7 @@ export class App {
   width: number
   height: number
   effects: Effects
-  quit?: 'quit' | 'quit-keep'
+  quit?: 'quit' | 'quit-keep' | 'abort'
   /** Terminal kitty-graphics support and detected cell pixel dimensions. */
   graphics = false
   cell?: [number, number]
@@ -169,12 +169,13 @@ export class App {
     canSend: boolean,
     cwd = process.cwd(),
     canWrite = false,
+    stdoutMode = false,
   ) {
     this.cwd = cwd
     this.width = width
     this.height = height
     this.effects = effects
-    this.view = new View(patch, width, height - 1, canSend, canWrite)
+    this.view = new View(patch, width, height - 1, canSend, canWrite, stdoutMode)
   }
 
   get patch() {
@@ -212,7 +213,7 @@ export class App {
   // Keys
 
   key(k: string) {
-    if (k === 'ctrl-c') return void (this.quit = 'quit')
+    if (k === 'ctrl-c') return void (this.quit = this.view.stdoutMode ? 'abort' : 'quit')
     const selection = this.#selection
     this.#selection = undefined
     if (this.help) {
@@ -392,6 +393,12 @@ export class App {
 
   async #send() {
     const v = this.view
+    if (v.stdoutMode) {
+      const saved = v.addCollectedComment()
+      v.note = `saved: ${saved.file}:${saved.line}`
+      this.effects.redraw()
+      return
+    }
     const e = v.editor!
     e.submitting = 'send'
     e.error = undefined
@@ -448,6 +455,12 @@ export class App {
 
   async #resolve() {
     const v = this.view
+    if (v.stdoutMode) {
+      const removed = v.removeCollectedComment()
+      if (typeof removed === 'string') v.message = removed
+      else v.note = `removed: ${removed.file}:${removed.line}`
+      return this.effects.redraw()
+    }
     const target = v.resolveTarget()
     if (typeof target === 'string') {
       v.message = target

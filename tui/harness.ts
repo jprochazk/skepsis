@@ -93,6 +93,8 @@ export async function open(
     marks?: string
     /** Starts with `<review>` blocks drawn as raw lines, as `--raw-comments` does. */
     rawComments?: boolean
+    /** Collects comments in memory instead of writing to files (`--stdout`). */
+    stdout?: boolean
   } = {},
 ): Promise<Run> {
   const run: Run = {
@@ -144,9 +146,10 @@ export async function open(
       refresh: async () => run.refresh?.(),
       saveTheme: async (t) => void run.themes.push(t),
     },
-    !!opts.send,
+    !!opts.send || !!opts.stdout,
     process.cwd(),
-    !!opts.write,
+    !!opts.write && !opts.stdout,
+    !!opts.stdout,
   )
   if (opts.graphics) [run.app.graphics, run.app.cell] = [true, [8, 16]]
   if (opts.rawComments) run.app.view.showRawComments(true)
