@@ -105,7 +105,13 @@ export class Terminal {
     }
     if (toTty) {
       this.outFd = openSync('/dev/tty', 'w')
-      this.output = new tty.WriteStream(this.outFd)
+      const out = new tty.WriteStream(this.outFd)
+      this.output = out
+      // Node only attaches SIGWINCH to process.stdout, not custom WriteStreams.
+      process.on('SIGWINCH', () => {
+        // oxlint-disable-next-line no-underscore-dangle -- Node internal method to refresh custom WriteStream size
+        ;(out as tty.WriteStream & { _refreshSize(): void })._refreshSize()
+      })
     } else {
       this.outFd = 1
       this.output = process.stdout
